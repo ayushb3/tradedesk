@@ -95,6 +95,37 @@ class ReplayTradeResponse(BaseModel):
     fills: list[ReplayFill]
 
 
+class ChainLeg(BaseModel):
+    """One side (call or put) of one strike in the free-replay chain.
+
+    Parallel arrays, one entry per 1-minute provider bar, ascending: `ts` is the bar
+    start in UTC epoch seconds. The whole day is sent; the client reads each leg at
+    its playhead, so nothing past the playhead is ever shown."""
+
+    contract_key: str
+    available: bool
+    ts: list[int] = Field(default_factory=list)
+    close: list[float] = Field(default_factory=list)
+    volume: list[float] = Field(default_factory=list)
+
+
+class ChainRow(BaseModel):
+    strike: float
+    call: ChainLeg
+    put: ChainLeg
+
+
+class ReplayOptionChainResponse(BaseModel):
+    """Free replay: a strip of 0DTE strikes around `center`, calls and puts, for one day.
+    Real provider prints only; a contract with no prints comes back `available=false`."""
+
+    underlying: str
+    expiry: date
+    center: float
+    step: float
+    rows: list[ChainRow] = Field(default_factory=list)
+
+
 class ReplayOptionBarsResponse(BaseModel):
     """Free replay: one user-picked 0DTE contract's premium bars for one day.
     The whole day is sent; the client gates it to its playhead. Real provider

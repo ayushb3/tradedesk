@@ -10,6 +10,7 @@ import {
   sell,
   setStop,
   setTarget,
+  stampFills,
   type RoundTrip,
   type SimState,
 } from "@/lib/simPosition";
@@ -36,6 +37,7 @@ interface Options {
  */
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
+
 export function useSimSession({
   resetKey,
   symbol,
@@ -60,7 +62,12 @@ export function useSimSession({
   const [logged, setLogged] = useState(0);
   const mutation = useCreateSimTrade();
 
-  const apply = useCallback((next: SimState) => {
+  // Every new fill is stamped with the contract it filled on, so the orders list and the
+  // logged trip keep the right symbol after the picked contract moves on.
+  const symbolRef = useRef(symbol);
+  symbolRef.current = symbol;
+  const apply = useCallback((raw: SimState) => {
+    const next = stampFills(raw, symbolRef.current);
     stateRef.current = next;
     setState(next);
   }, []);
@@ -86,7 +93,7 @@ export function useSimSession({
         price: f.price,
       });
       const body: CreateSimTradeRequest = {
-        symbol,
+        symbol: trip.fills[0]?.symbol ?? symbol,
         direction: "long",
         session_date: sessionDate,
         entries: trip.fills.filter((f) => f.side === "buy").map(leg),

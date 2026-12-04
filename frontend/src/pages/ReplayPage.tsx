@@ -17,6 +17,7 @@ import { PriceChart, type ChartPosition } from "@/components/chart/PriceChart";
 import { RealTradeCard } from "@/components/replay/RealTradeCard";
 import { OrderPanel } from "@/components/replay/OrderPanel";
 import { ContractPicker, type OptionSide } from "@/components/replay/ContractPicker";
+import { OptionChain } from "@/components/replay/OptionChain";
 import { TradeScreen } from "@/components/screen/TradeScreen";
 import { EstimatedBadge } from "@/components/review/EstimatedBadge";
 import {
@@ -24,6 +25,7 @@ import {
   useReplayDaySoFar,
   useReplayContract,
   useReplayOptionBars,
+  useReplayOptionChain,
   useReplaySession,
   useReplaySecondsProbe,
   useReplayTrade,
@@ -80,9 +82,11 @@ import {
   pricing,
   ptMinutesOf,
   RULE_CLOSE_FRAC,
+  strikeStep,
   underlyingScale,
   type OptionRoot,
 } from "@/lib/freeOptions";
+import { chainCenter, chainSec, followStrike, offsetFor } from "@/lib/optionChain";
 import { openPnl, positionAt } from "@/lib/positionAt";
 import { isoToUtcSeconds } from "@/lib/chart";
 import {
@@ -672,24 +676,35 @@ function TradeOrFreeReplay({ embed }: { embed?: Embed } = {}) {
     root && underBar
       ? atmStrike(root, proxied ? underBar.close : underBar.close / underlyingScale(root))
       : null;
+  // The pick is a side and an OFFSET from the money (0 = ATM, +2 = two strikes up), so
+  // while flat the contract follows the price. Buying freezes the strike (`held`) until
+  // the position is closed; then it follows again from the same offset.
   const [pick, setPick] = useState<{
     key: string;
     side: OptionSide;
-    strike: number | null;
-  }>({ key: sessionKey, side: "call", strike: null });
+    offset: number;
+  }>({ key: sessionKey, side: "call", offset: 0 });
   const side: OptionSide = pick.key === sessionKey ? pick.side : "call";
-  const pickedStrike = pick.key === sessionKey ? pick.strike : null;
-  // Until a strike is picked, start at the money (as of the first bar the page shows).
-  useEffect(() => {
-    if (root && atm != null && pickedStrike == null)
-      setPick({ key: sessionKey, side, strike: atm });
-  }, [root, atm, pickedStrike, sessionKey, side]);
-  const strike = pickedStrike ?? atm;
+  const pickOffset = pick.key === sessionKey ? pick.offset : 0;
+  const [held, setHeld] = useState<{ key: string; strike: number } | null>(null);
+  const heldStrike = held && held.key === sessionKey ? held.strike : null;
+  const step = root ? strikeStep(root) : 1;
+  const strike =
+    heldStrike ?? (root && atm != null ? followStrike(atm, pickOffset, step) : null);
+  const pickContract = (s: OptionSide, k: number) => {
+    if (atm == null) return;
+    setPick({ key: sessionKey, side: s, offset: offsetFor(k, atm, step) });
+  };
   const optionSpec =
     root && strike != null
       ? { underlying: root, type: side, strike, date, timeframe: config.timeframe }
       : null;
   const optQuery = useReplayOptionBars(optionSpec);
+  const chainQuery = useReplayOptionChain(
+    root && atm != null
+      ? { underlying: root, center: chainCenter(atm, step), date, width: 8 }
+      : null,
+  );
   const optCandles = optQuery.data?.available ? optQuery.data.candles : null;
   // Seconds mode, mid-minute: the option has only 1-minute bars, so its price is the last
   // finished minute's (the forming minute's close would be look-ahead).
@@ -740,6 +755,10 @@ function TradeOrFreeReplay({ embed }: { embed?: Embed } = {}) {
     pricing: root ? pricing(root) : undefined,
   });
   const simPos = sim.state.position;
+  // Flat again (sold out, flattened, rule close): the strike follows the money again.
+  useEffect(() => {
+    if (simPos.qty === 0 && held !== null) setHeld(null);
+  }, [simPos.qty, held]);
   // Positions on the chart, marked at the playhead bar's close (Seconds mode: the latest print):
   // the real trade from the fills revealed so far, and the practice position.
   const mark = playCandle?.close ?? null;
@@ -863,7 +882,11 @@ function TradeOrFreeReplay({ embed }: { embed?: Embed } = {}) {
     : Boolean(ready && optAt && !doneWhy);
   const [orderQty, setOrderQty] = useState(1);
   // One practice order of `orderQty` contracts (one fill row, 1R from the whole first buy).
-  const buyQty = () => sim.onBuy(playCandle, orderQty);
+  const buyQty = () => {
+    // The opening buy freezes the contract: the strike stops following the price.
+    if (!inTrade && simPos.qty === 0 && strike != null) setHeld({ key: sessionKey, strike });
+    sim.onBuy(playCandle, orderQty);
+  };
   const sellQty = () => sim.onSell(playCandle, orderQty); // sell() caps at the open qty
   const flatten = () => sim.onCloseAll(playCandle);
   const keyActs = useRef({ buy: () => {}, sell: () => {}, flatten: () => {} });
@@ -1008,12 +1031,10 @@ function TradeOrFreeReplay({ embed }: { embed?: Embed } = {}) {
                   root={root}
                   side={side}
                   onSideChange={(s) =>
-                    setPick({ key: sessionKey, side: s, strike })
+                    setPick({ key: sessionKey, side: s, offset: pickOffset })
                   }
                   strike={strike}
-                  onStrikeChange={(k) =>
-                    setPick({ key: sessionKey, side, strike: k })
-                  }
+                  onStrikeChange={(k) => pickContract(side, k)}
                   atm={atm}
                   date={date}
                   locked={simPos.qty > 0}
@@ -1249,6 +1270,23 @@ function TradeOrFreeReplay({ embed }: { embed?: Embed } = {}) {
             logError={sim.logError}
             disabledNote={freeNote}
           />
+          {root && (
+            <OptionChain
+              chain={chainQuery.data}
+              loading={chainQuery.isLoading}
+              error={chainQuery.isError}
+              sec={
+                optSec != null && data
+                  ? chainSec(optSec, freeSm.active ? 60 : barSecOf(data.candles))
+                  : null
+              }
+              atm={atm}
+              side={side}
+              strike={strike}
+              locked={simPos.qty > 0}
+              onPick={pickContract}
+            />
+          )}
         </>
       }
     />

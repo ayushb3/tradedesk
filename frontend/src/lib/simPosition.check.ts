@@ -14,6 +14,7 @@ import {
   setStop,
   sessionRealized as sessionRealizedOf,
   setTarget,
+  stampFills,
   unrealized,
   type SimState,
 } from "./simPosition";
@@ -225,6 +226,18 @@ eq("rule flat -> null", ruleCloseFill(initialState().position, { open: 1, low: 0
 eq("rule gap -> open", ruleCloseFill(held, { open: 0.8, low: 0.6, ts: at(1) }, 0.5), 0.8);
 eq("rule touch -> threshold", ruleCloseFill(held, { open: 1.5, low: 1.0, ts: at(1) }, 0.5), 1.0);
 eq("rule no touch -> null", ruleCloseFill(held, { open: 1.5, low: 1.01, ts: at(1) }, 0.5) === null, true);
+
+// Fills keep the contract they filled on, even after the picked contract changes.
+{
+  const t0 = "2026-01-02T15:00:00Z";
+  const t1 = "2026-01-02T15:01:00Z";
+  let s = stampFills(buy(initialState(), { price: 2, ts: t0, qty: 1 }, null, 0.5), "SPY 713P 11/20");
+  eq("stamp: buy gets the symbol", s.position.fills[0].symbol === "SPY 713P 11/20", true);
+  s = stampFills(closeAll(s, { price: 2.5, ts: t1 }), "SPY 713P 11/20");
+  const later = stampFills(s, "SPY 716P 11/20");
+  eq("stamp: later symbol does not relabel", later.trips[0].fills.every((f) => f.symbol === "SPY 713P 11/20"), true);
+  eq("stamp: nothing new -> same state", later === s, true);
+}
 
 if (failures > 0) {
   console.error(`${failures} check(s) failed`);

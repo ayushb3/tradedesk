@@ -47,6 +47,8 @@ export interface SimFill {
   addedLower?: boolean;
   /** Fee in dollars for this whole fill (not per contract). Omitted when none. */
   fee?: number;
+  /** The contract it filled on, stamped at fill time (free replay's contract can change later). */
+  symbol?: string;
 }
 
 /** The stop line in force from the bar AFTER `ts` (the playhead bar it was set on). */
@@ -304,4 +306,24 @@ export function openR(p: Position, mark: number): number | null {
 /** Realized dollars over all finished round trips. */
 export function sessionRealized(s: SimState): number {
   return s.trips.reduce((sum, t) => sum + t.realized, 0);
+}
+
+const stampList = (fills: SimFill[], symbol: string): SimFill[] =>
+  fills.some((f) => f.symbol === undefined)
+    ? fills.map((f) => (f.symbol === undefined ? { ...f, symbol } : f))
+    : fills;
+
+/** Fills without a symbol get `symbol`; already stamped fills keep theirs. */
+export function stampFills(s: SimState, symbol: string): SimState {
+  if (!symbol) return s;
+  const posFills = stampList(s.position.fills, symbol);
+  let tripsChanged = false;
+  const trips = s.trips.map((t) => {
+    const fills = stampList(t.fills, symbol);
+    if (fills === t.fills) return t;
+    tripsChanged = true;
+    return { ...t, fills };
+  });
+  if (posFills === s.position.fills && !tripsChanged) return s;
+  return { position: { ...s.position, fills: posFills }, trips };
 }

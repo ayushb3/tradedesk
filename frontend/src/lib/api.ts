@@ -5,6 +5,7 @@
  *
  * Do NOT mock responses here — always integrate against the real API.
  */
+import type { ChainLegData } from "@/lib/optionChain";
 
 /** Health payload: GET /api/health */
 export interface Health {
@@ -242,6 +243,19 @@ export interface ReplayOptionBars {
   strike: number;
   expiry: string;
   candles: Candle[];
+}
+
+/**
+ * GET /api/replay/option-chain: a strip of 0DTE strikes around `center`, a call and a put
+ * at each, with every contract's whole day of 1-minute prints (parallel arrays, ts in UTC
+ * epoch seconds). The client reads them at its playhead.
+ */
+export interface ReplayOptionChain {
+  underlying: string;
+  expiry: string;
+  center: number;
+  step: number;
+  rows: { strike: number; call: ChainLegData; put: ChainLegData }[];
 }
 
 /** GET /api/replay/trade/{id}/seconds: tick-trade bars, cut at the playhead on the server. */
@@ -1652,6 +1666,21 @@ export const api = {
       timeframe: p.timeframe,
     });
     return request<ReplayOptionBars>(`/replay/option-bars?${qs.toString()}`);
+  },
+
+  replayOptionChain(p: {
+    underlying: string;
+    center: number;
+    date: string;
+    width: number;
+  }): Promise<ReplayOptionChain> {
+    const qs = new URLSearchParams({
+      underlying: p.underlying,
+      center: String(p.center),
+      date: p.date,
+      width: String(p.width),
+    });
+    return request<ReplayOptionChain>(`/replay/option-chain?${qs.toString()}`);
   },
 
   /** The underlying's bid/ask at or before `at` (ISO); a replay passes at most its playhead. */

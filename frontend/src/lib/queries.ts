@@ -90,6 +90,20 @@ export function useReplayOptionBars(
   });
 }
 
+/** Free replay: the chain strip around `center` for the day (null spec = no chain). */
+export function useReplayOptionChain(
+  spec: { underlying: string; center: number; date: string; width: number } | null,
+) {
+  return useQuery({
+    queryKey: ["replay-option-chain", spec?.underlying, spec?.center, spec?.date, spec?.width],
+    queryFn: () => api.replayOptionChain(spec!),
+    enabled: spec !== null,
+    staleTime: 5 * 60_000,
+    // Moving to the next strip keeps the last one on screen until it lands.
+    placeholderData: (prev) => prev,
+  });
+}
+
 export function useReplaySession(params: ReplaySessionParams) {
   const { symbol, date, timeframe = "1m", emaPeriods, rsiPeriod, orMinutes, enabled = true } = params;
   return useQuery<ReplaySession>({
