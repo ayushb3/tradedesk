@@ -10,9 +10,11 @@ index with candles: value at i uses only candles[0..i]. See models/replay.py.
 """
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -32,7 +34,10 @@ from app.models.replay import (
     ReplayDayTrade,
     ReplayFillsResponse,
     ReplayNeighbors,
+    ChainLeg,
+    ChainRow,
     ReplayOptionBarsResponse,
+    ReplayOptionChainResponse,
     ReplaySecondsResponse,
     ReplaySecondsWindowResponse,
     ReplaySessionResponse,
@@ -383,6 +388,93 @@ def replay_option_bars(
             available=False, reason="no option prints for this contract on that day", **base
         )
     return ReplayOptionBarsResponse(available=True, candles=list(bars), **base)
+
+
+# The chain's strike spacing (what the picker steps by), not the finest listed strike.
+_log = logging.getLogger(__name__)
+
+_CHAIN_STEPS = {"SPY": 1.0, "QQQ": 1.0, "SPXW": 5.0}
+_CHAIN_MAX_WIDTH = 10
+# Contracts fetched at once on a cold chain (provider round trips; cached days are local).
+_CHAIN_WORKERS = 6
+
+
+def _epoch_utc(ts: datetime) -> int:
+    """Epoch seconds; a naive time (cached bars are stored naive) is UTC, never local."""
+    return int((ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)).timestamp())
+
+
+def _chain_leg(
+    provider: DataProvider, contract: OptionContract, day: date, *, quiet: bool = True
+) -> ChainLeg | None:
+    """One contract's leg. With ``quiet`` a provider error answers None (retry later);
+    otherwise it is logged and the leg comes back unavailable."""
+    try:
+        bars = provider.get_option_bars(contract, day, "1m") or []
+    except Exception:  # one bad contract must not sink the whole chain
+        if quiet:
+            return None
+        _log.warning("option chain: %s failed after a retry", contract.contract_key, exc_info=True)
+        bars = []
+    bars = sorted(bars, key=lambda c: c.ts)
+    return ChainLeg(
+        contract_key=contract.contract_key,
+        available=bool(bars),
+        ts=[_epoch_utc(c.ts) for c in bars],
+        close=[float(c.close) for c in bars],
+        volume=[float(c.volume or 0) for c in bars],
+    )
+
+
+@router.get("/replay/option-chain", response_model=ReplayOptionChainResponse)
+def replay_option_chain(
+    underlying: str = Query(..., description="SPY, QQQ or SPXW"),
+    center: float = Query(..., description="Middle strike; a multiple of the chain step."),
+    date_: date = Query(..., alias="date", description="Session date; also the 0DTE expiry."),
+    width: int = Query(6, ge=1, le=_CHAIN_MAX_WIDTH, description="Strikes each side of center."),
+    provider: DataProvider = Depends(provider_dep),
+) -> ReplayOptionChainResponse:
+    """A 0DTE chain strip: `center` +/- `width` strikes, a call and a put at each, with
+    every contract's real 1-minute prints for the whole day (expiry = `date`).
+
+    Like `/replay/option-bars`, the full day is sent and the client gates it to its
+    playhead. Provider prints only, no model prices. Contracts with no prints (or a
+    provider error) come back `available=false`; the endpoint itself never 500s on one."""
+    root = underlying.strip().upper()
+    if root not in _CHAIN_STEPS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"unsupported underlying {underlying!r}; expected one of {sorted(_CHAIN_STEPS)}",
+        )
+    step = _CHAIN_STEPS[root]
+    if not (center > 0) or center == float("inf") or (center / step) != round(center / step):
+        raise HTTPException(
+            status_code=400,
+            detail=f"center must be positive and a multiple of {step:g} for {root}",
+        )
+    strikes = [center + i * step for i in range(-width, width + 1)]
+    strikes = [k for k in strikes if k > 0]
+    contracts = [
+        OptionContract(underlying=root, option_type=kind, strike=k, expiry=date_.isoformat())
+        for k in strikes
+        for kind in ("CALL", "PUT")
+    ]
+    # The first fetch runs alone so a lazily built HTTP client is set up once, then the
+    # rest share it.
+    first = [_chain_leg(provider, contracts[0], date_)]
+    with ThreadPoolExecutor(max_workers=_CHAIN_WORKERS) as pool:
+        tried = first + list(pool.map(lambda c: _chain_leg(provider, c, date_), contracts[1:]))
+    # A contract that errored (rate limit, a busy cache write) gets one more try, alone.
+    legs = [
+        leg if leg is not None else _chain_leg(provider, c, date_, quiet=False)
+        for c, leg in zip(contracts, tried)
+    ]
+    rows = [
+        ChainRow(strike=k, call=legs[2 * i], put=legs[2 * i + 1]) for i, k in enumerate(strikes)
+    ]
+    return ReplayOptionChainResponse(
+        underlying=root, expiry=date_, center=center, step=step, rows=rows
+    )
 
 
 @router.get("/replay/trade/{trade_id}/seconds", response_model=ReplaySecondsResponse)

@@ -236,8 +236,8 @@ export function OrderPanel({
             <tbody className="num">
               {orders.map((f, i) => (
                 <tr key={`${f.ts}-${i}`}>
-                  <td className="max-w-20 truncate pr-1" title={symbol}>
-                    {symbol || "-"}
+                  <td className="max-w-20 truncate pr-1" title={f.symbol ?? symbol}>
+                    {f.symbol ?? (symbol || "-")}
                   </td>
                   <td>
                     <span className="rounded-full bg-muted px-1.5 text-label text-muted-foreground">

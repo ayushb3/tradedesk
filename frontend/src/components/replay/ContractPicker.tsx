@@ -1,7 +1,8 @@
 /**
  * Free replay's contract picker, Legend style: Calls | Puts, a strike stepper around the
- * price, and the expiry fixed to the replay day (0DTE). Locked while a practice position
- * is open, so a trade can't flip contracts mid-way.
+ * price, and the expiry fixed to the replay day (0DTE). While flat, the strike keeps its
+ * distance from ATM as the price moves. Locked while a practice position is open, so a
+ * trade can't flip contracts mid-way.
  */
 import { Minus, Plus } from "lucide-react";
 
@@ -33,7 +34,9 @@ export function ContractPicker({
   locked: boolean;
 }) {
   const step = strikeStep(root);
-  const lockTitle = locked ? "Close the position to switch contracts" : undefined;
+  const lockTitle = locked
+    ? "Close the position to switch contracts"
+    : "The strike follows the price (same distance from ATM) until you buy";
   const offset = atm != null ? Math.round((strike - atm) / step) : null;
   const sideBtn = (s: OptionSide, label: string) => (
     <button
